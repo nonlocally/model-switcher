@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.6 — 2026-12-04
+
 ### Sleep no longer kills Claude poll grants
 
 - Refuse to refresh a Claude or Codex credential during a macOS DarkWake, and
