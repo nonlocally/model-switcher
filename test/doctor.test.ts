@@ -881,6 +881,41 @@ test("checkClaudeAccount: --fix on a dead grant reports ✗ with the auth reason
   }
 });
 
+test("checkClaudeAccount: --fix takes the per-account credential lock and re-reads before refreshing", async () => {
+  const { msHome } = base();
+  writeDueCredential(msHome, "gmail", "at-1", "rt-1");
+  const { acquire } = await import("../src/lock.ts");
+  const { checkClaudeAccount } = await import("../src/doctor.ts");
+  const release = acquire("account-claude-gmail");
+  assert.ok(release);
+  let fetched = false;
+  const savedFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    fetched = true;
+    throw new Error("should not hit network when the lock holder already refreshed");
+  }) as unknown as typeof fetch;
+  try {
+    const pending = checkClaudeAccount(account({ name: "gmail" }), true);
+    // Simulate a concurrent poller writing the refreshed credential while holding the lock.
+    await new Promise((r) => setTimeout(r, 80));
+    const dir = path.join(msHome, "claude", "gmail");
+    writeFileSync(
+      path.join(dir, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "at-fresh", refreshToken: "rt-fresh", expiresAt: Date.now() + 3_600_000 } }),
+      { mode: 0o600 },
+    );
+    release!();
+    const rs = await pending;
+    const grant = rs.find((r) => r.what === "claude account gmail: poll grant");
+    assert.ok(grant, JSON.stringify(rs));
+    assert.equal(grant!.ok, true);
+    assert.equal(fetched, false, "must reuse the credential written by the lock holder instead of double-spending");
+  } finally {
+    release?.();
+    globalThis.fetch = savedFetch;
+  }
+});
+
 test("checkClaudeAccount: the identity line runs verify's own organisation check, and --fix leaves it", async () => {
   // Live, 2026-09-16: a refused `ms accounts login dirk` left the wrong
   // organisation's grant in dirk's keychain item. `ms accounts verify dirk`

@@ -36,9 +36,11 @@ import {
   type PollCredentials,
   type Profile,
   TransientError,
+  readPollCredentials,
   readPollGrant,
   refreshPollCredentials,
 } from "./providers/claude-usage.ts";
+import { Locked, withLock } from "./lock.ts";
 import { claudeEmailFrom, codexEmail, emailWanted, recordEmails } from "./account-email.ts";
 import { fetchCodexUsage, readCodexCredentials } from "./providers/codex-usage.ts";
 import { readLaunchToken } from "./launch-credentials.ts";
@@ -547,10 +549,23 @@ export async function checkClaudeAccount(a: Account, fix: boolean, book: Account
       out.push({ ok: false, what: `${tag}: poll grant`, why: "refresh due (run ms doctor --fix)" });
     } else {
       try {
-        fresh = await refreshPollCredentials(a.name, cred, AbortSignal.timeout(REFRESH_TIMEOUT_MS));
+        // Hold the same per-account credential lock as snapshot.ts and
+        // accounts.ts: the token endpoint rotates the refresh token, so an
+        // unlocked `--fix` racing a concurrent poll spends the same grant
+        // twice and kills the account. Re-reading inside the lock skips the
+        // network call when whoever held it just refreshed it.
+        fresh = await withLock(
+          `account-claude-${a.name}`,
+          async () => {
+            const latest = readPollCredentials(a.name) ?? cred;
+            if (latest.expiresAt - Date.now() > REFRESH_DUE_MS) return latest;
+            return await refreshPollCredentials(a.name, latest, AbortSignal.timeout(REFRESH_TIMEOUT_MS));
+          },
+          { waitMs: REFRESH_TIMEOUT_MS },
+        );
         out.push({ ok: true, what: `${tag}: poll grant`, fixed: true });
       } catch (e) {
-        const kind = e instanceof AuthError ? "auth" : e instanceof TransientError ? "transient" : "error";
+        const kind = e instanceof AuthError ? "auth" : e instanceof TransientError || e instanceof Locked ? "transient" : "error";
         // e.message is drawn from claude-usage.ts's own error contract, which
         // never includes a token or credential value — see its tests.
         const msg = e instanceof Error ? e.message : String(e);

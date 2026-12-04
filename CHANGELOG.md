@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 0.4.6 — 2026-12-04
+
+### Sleep no longer kills Claude poll grants
+
+- Refuse to refresh a Claude or Codex credential during a macOS DarkWake, and
+  hold a short `caffeinate -i` assertion across every other refresh. Both
+  providers rotate the refresh token on every exchange, so the old token is
+  dead the moment the request arrives, and only the response carries the new
+  one. On 2026-12-03 a lid-closed Air woke for 5 s, and a background
+  `ms status` sent its poll-grant refreshes. macOS put the machine back to
+  sleep before the responses were written, so every one of those accounts
+  failed afterwards with `refresh rejected: invalid_grant`. A refresh that
+  would start in a DarkWake is now deferred as transient: the token stays on
+  disk until the Mac is properly awake. Interactive and SSH runs are never
+  deferred. Set `MS_NO_POWER_GUARD=1` to turn the guard off.
+- `ms doctor --fix` refreshes a poll grant under the same per-account lock as
+  the poller and `ms accounts`, so it can no longer spend a grant that a
+  concurrent poll is refreshing.
+- `ms accounts login <name> --poll-only` replaces only a dead poll grant. It
+  runs one browser flow and re-checks the existing launch token instead of
+  minting a new one.
+- `invalid_grant` errors now say whether the provider reported the login as
+  expired or the token as consumed or revoked.
+
 ## 0.4.5 — 2026-11-24
 
 ### ms now lives at nonlocally/model-switcher

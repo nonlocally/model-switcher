@@ -29,6 +29,7 @@ import { createHash } from "node:crypto";
 import { userInfo } from "node:os";
 import path from "node:path";
 import { p } from "../paths.ts";
+import { withRefreshPowerGuard } from "../power.ts";
 import type { Window } from "../pick.ts";
 
 // --- Proven constants (data/lib/providers/claude.ts) -------------------
@@ -543,17 +544,31 @@ export function restorePollGrantFile(name: string, c: PollCredentials): boolean 
 }
 
 /** The token endpoint's success body, as far as this file uses it. */
-type TokenResponse = { access_token?: string; refresh_token?: string; expires_in?: number; error?: string };
+type TokenResponse = {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in?: number;
+  error?: string;
+  error_description?: string;
+};
 
 /** `invalid_grant` anywhere in a token-endpoint body means the refresh token is
- *  spent or revoked — an auth failure whatever the status says. The body is
+ *  expired, spent, or revoked — an auth failure whatever the status says. Maps
+ *  known `error_description` patterns to fixed local wording so the body is
  *  only ever inspected, never echoed. */
-function isInvalidGrant(body: string): boolean {
+function invalidGrantMessageFromObject(j: { error?: unknown; error_description?: unknown } | null): string | null {
+  if (j?.error !== "invalid_grant") return null;
+  const desc = typeof j.error_description === "string" ? j.error_description : "";
+  if (/expired/i.test(desc)) return "refresh rejected: invalid_grant (login expired)";
+  if (/not found|invalid|revoked/i.test(desc)) return "refresh rejected: invalid_grant (token consumed or revoked)";
+  return "refresh rejected: invalid_grant";
+}
+
+function invalidGrantMessage(body: string): string | null {
   try {
-    const j = JSON.parse(body) as { error?: unknown };
-    return j?.error === "invalid_grant";
+    return invalidGrantMessageFromObject(JSON.parse(body) as { error?: unknown; error_description?: unknown });
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -583,6 +598,19 @@ export async function refreshPollCredentials(
   c: PollCredentials,
   signal: AbortSignal,
 ): Promise<PollCredentials> {
+  return await withRefreshPowerGuard(
+    () => doRefreshPollCredentials(name, c, signal),
+    () => {
+      throw new TransientError("macOS is in DarkWake — deferring credential refresh");
+    },
+  );
+}
+
+async function doRefreshPollCredentials(
+  name: string,
+  c: PollCredentials,
+  signal: AbortSignal,
+): Promise<PollCredentials> {
   let res: Response;
   try {
     res = await fetch(CLAUDE_TOKEN_URL, {
@@ -602,7 +630,8 @@ export async function refreshPollCredentials(
 
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    if (isInvalidGrant(body)) throw new AuthError("refresh rejected: invalid_grant");
+    const invalidMsg = invalidGrantMessage(body);
+    if (invalidMsg) throw new AuthError(invalidMsg);
     if (res.status === 400 || res.status === 401 || res.status === 403) {
       throw new AuthError(`refresh rejected (${res.status})`);
     }
@@ -621,7 +650,8 @@ export async function refreshPollCredentials(
   } catch {
     throw new TransientError("token endpoint returned non-JSON");
   }
-  if (j.error === "invalid_grant") throw new AuthError("refresh rejected: invalid_grant");
+  const invalidMsg = invalidGrantMessageFromObject(j);
+  if (invalidMsg) throw new AuthError(invalidMsg);
   // A 200 with no access_token would mint a credential the next usage call
   // rejects with a 401 — which is exactly what happened before the dashboard
   // named this shape.

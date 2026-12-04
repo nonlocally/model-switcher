@@ -130,7 +130,7 @@ ms calendar [--days N] [--all] [--ics | --json]
 
 ```
 ms accounts add <name> [--provider claude|codex] [--label L] [--shared]
-ms accounts login <name> [--provider P] [--device-auth] [--relogin]
+ms accounts login <name> [--provider P] [--device-auth] [--relogin] [--poll-only]
 ms accounts verify <name> [--provider P]
 ms accounts remove <name> [--provider P]
 ms accounts token <name>
@@ -141,7 +141,7 @@ ms accounts ls
 
 - `ls` — every account under one set of columns. EMAIL, the last one, is the login behind the name as the provider's own profile reported it; it is display only (identity is still decided by the organisation). See [Which account is which](#which-account-is-which).
 - `add` — register a name with no credentials yet. `--label` sets the display label; `--shared` marks an account other people also use, which loses ties in the chooser. Run again on an existing Codex account, it re-links that account's home to `~/.codex` and changes nothing else.
-- `login` — mint the credentials and record the account's identity. Claude opens two browser flows; `--device-auth` (Codex only) prints a device code instead of redirecting to localhost, which is what you want over SSH. `--relogin` forces a fresh sign-in even when a usable grant is already in place.
+- `login` — mint the credentials and record the account's identity. Claude opens two browser flows; `--device-auth` (Codex only) prints a device code instead of redirecting to localhost, which is what you want over SSH. `--relogin` forces a fresh sign-in even when a usable grant is already in place. `--poll-only` (Claude only) replaces just the poll grant: one browser flow, and the existing launch token is re-checked instead of minted again.
 - `verify` — re-check an account's credentials and the identity behind them. `remove` — delete the registry row and every credential it names.
 - `token` — print the Claude launch token on stdout. `ls` — one row per account: provider, label, org, poll grant, launch token, verified.
 - `--provider` is needed only when one name is registered under both. Names are unique per provider, so a Claude `work` and a Codex `work` are two accounts.
@@ -630,6 +630,7 @@ inspected and left alone, and anything `--fix` declined to repair is printed bes
 ```bash
 ms setup --repair                     # hooks removed by a CLI upgrade or a dotfiles restore
 ms accounts login <name> --relogin    # a grant that is dead rather than stale
+ms accounts login <name> --poll-only  # same, keeping the launch token (one browser flow)
 ms setup --remove statusline          # undo the statusline opt-in
 ms setup --remove alias               # undo the shell aliases
 MS_VERBOSE=1 ms status                # show what the start-of-run repair did
