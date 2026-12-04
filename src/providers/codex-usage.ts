@@ -30,6 +30,7 @@ import path from "node:path";
 // `Usage` is defined in claude-usage.ts (re-exporting `Window` from pick.ts),
 // not in pick.ts itself — imported from where it actually lives.
 import { AuthError, TransientError, parseRetryAfter, type Usage } from "./claude-usage.ts";
+import { withRefreshPowerGuard } from "../power.ts";
 import type { Window } from "../pick.ts";
 
 // --- Proven constants (data/lib/providers/openai.ts) -------------------
@@ -269,6 +270,19 @@ function writeCodexCredentials(dir: string, auth: CodexAuth): void {
  *  grant is dead, TransientError when it is worth trying again. Never logs —
  *  neither the refresh token nor the response body is ever printed. */
 export async function refreshCodexCredentials(
+  dir: string,
+  auth: CodexAuth,
+  signal: AbortSignal,
+): Promise<CodexAuth> {
+  return await withRefreshPowerGuard(
+    () => doRefreshCodexCredentials(dir, auth, signal),
+    () => {
+      throw new TransientError("macOS is in DarkWake — deferring credential refresh");
+    },
+  );
+}
+
+async function doRefreshCodexCredentials(
   dir: string,
   auth: CodexAuth,
   signal: AbortSignal,

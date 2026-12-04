@@ -1008,6 +1008,49 @@ test("the usage text names --relogin, and it is a claude option", () => {
   const codex = s.ms(["login", "codexacct", "--provider", "codex", "--relogin"]);
   assert.equal(codex.code, 2);
   assert.match(codex.stderr, /--relogin is a claude option/);
+
+  const codexPoll = s.ms(["login", "codexacct", "--provider", "codex", "--poll-only"]);
+  assert.equal(codexPoll.code, 2);
+  assert.match(codexPoll.stderr, /--poll-only is a claude option/);
+});
+
+test("--poll-only re-mints the poll grant and re-verifies the existing launch token without setup-token", () => {
+  const s = scene({ pollStatusOk: true });
+  s.ms(["add", "gmail"]);
+  assert.equal(s.ms(["login", "gmail"]).code, 0);
+  const originalToken = readFileSync(s.tokenFile("gmail"), "utf8").trim();
+  s.truncateArgv();
+
+  const r = s.ms(["login", "gmail", "--poll-only"]);
+  assert.equal(r.code, 0, r.stderr);
+  const log = s.argvLog();
+  assert.match(log, /^auth login$/m, "should re-run claude auth login even when pollStatusOk");
+  assert.equal(/^setup-token$/m.test(log), false, "must skip setup-token when keeping existing launch token");
+  assert.match(log, /^-p Reply with the single word ok\./m, "must verify the existing launch token");
+  assert.equal(readFileSync(s.tokenFile("gmail"), "utf8").trim(), originalToken);
+  assert.equal(s.row("gmail").identityVerified, true);
+});
+
+test("--poll-only fails before opening the browser when no launch token exists", () => {
+  const s = scene();
+  s.ms(["add", "gmail"]);
+  const r = s.ms(["login", "gmail", "--poll-only"]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /no launch token for gmail/);
+  assert.equal(s.argvLog().trim(), "", "must not open claude auth login before failing");
+});
+
+test("--poll-only reports mismatching or dead existing launch token without deleting it", () => {
+  const s = scene();
+  s.ms(["add", "gmail"]);
+  assert.equal(s.ms(["login", "gmail"]).code, 0);
+  const originalToken = readFileSync(s.tokenFile("gmail"), "utf8").trim();
+  s.truncateArgv();
+
+  const r = s.ms(["login", "gmail", "--poll-only"], { MS_TEST_AUTH_STATUS: '{"organization":{"uuid":"org-9"}}' });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /existing launch token belongs to a different organisation/);
+  assert.equal(readFileSync(s.tokenFile("gmail"), "utf8").trim(), originalToken);
 });
 
 test("no command ever queries the operator's own unscoped keychain item", () => {

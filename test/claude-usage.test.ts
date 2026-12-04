@@ -438,7 +438,21 @@ test("refresh rejections: invalid_grant and 400/401 are auth, 5xx is transient",
   const sig = () => AbortSignal.timeout(1000);
 
   globalThis.fetch = (async () => new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 })) as typeof fetch;
-  await assert.rejects(refreshPollCredentials("gmail", c, sig()), AuthError);
+  await assert.rejects(refreshPollCredentials("gmail", c, sig()), (e: unknown) =>
+    e instanceof AuthError && e.message === "refresh rejected: invalid_grant");
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: "invalid_grant", error_description: "Refresh token expired" }), { status: 400 })) as typeof fetch;
+  await assert.rejects(refreshPollCredentials("gmail", c, sig()), (e: unknown) =>
+    e instanceof AuthError && e.message === "refresh rejected: invalid_grant (login expired)");
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ error: "invalid_grant", error_description: "Refresh token not found or invalid SECRET-LEAK" }),
+      { status: 400 },
+    )) as typeof fetch;
+  await assert.rejects(refreshPollCredentials("gmail", c, sig()), (e: unknown) =>
+    e instanceof AuthError &&
+    e.message === "refresh rejected: invalid_grant (token consumed or revoked)" &&
+    !e.message.includes("SECRET-LEAK"));
   globalThis.fetch = (async () => new Response("{}", { status: 401 })) as typeof fetch;
   await assert.rejects(refreshPollCredentials("gmail", c, sig()), AuthError);
   globalThis.fetch = (async () => new Response("{}", { status: 502 })) as typeof fetch;

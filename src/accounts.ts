@@ -117,7 +117,7 @@ const USAGE = `usage: ms accounts <command>
                                       register an account (no credentials yet);
                                       again on a codex account, re-link its home
                                       to ~/.codex
-  login <name> [--provider P] [--device-auth] [--relogin]
+  login <name> [--provider P] [--device-auth] [--relogin] [--poll-only]
                                       mint the credentials and record the identity
   verify <name> [--provider P]        re-check an account's credentials and identity
   remove <name> [--provider P]        delete the row and everything it names
@@ -132,7 +132,9 @@ const USAGE = `usage: ms accounts <command>
 --provider is needed only when one name is held by BOTH providers; names are
 unique per provider, so a claude "work" and a codex "work" are two accounts.
 --relogin (claude) signs in again even when a usable poll grant is already in
-place; the grant it replaces is given back if the new one is refused.`;
+place; the grant it replaces is given back if the new one is refused.
+--poll-only (claude) re-mints only the poll grant and re-verifies the existing
+launch token, skipping claude setup-token.`;
 
 const out = (s: string) => process.stdout.write(s);
 const warn = (s: string) => process.stderr.write(`ms accounts: ${s}\n`);
@@ -740,8 +742,12 @@ export function cmdAdd(args: string[]): number {
   return 0;
 }
 
-export async function cmdLogin(name: string, opts: { relogin?: boolean } = {}): Promise<number> {
+export async function cmdLogin(name: string, opts: { relogin?: boolean; pollOnly?: boolean } = {}): Promise<number> {
   mustFind(name);
+  const existingLaunchToken = readLaunchToken(name);
+  if (opts.pollOnly && !existingLaunchToken) {
+    throw new Error(`no launch token for ${name} — run: ms accounts login ${name}`);
+  }
   const { dir, created } = claudeConfigDir(name);
   const before: SignIn = {
     ran: false,
@@ -752,6 +758,7 @@ export async function cmdLogin(name: string, opts: { relogin?: boolean } = {}): 
     held: null,
   };
   let profile: Profile;
+  const forcePollLogin = Boolean(opts.relogin || opts.pollOnly);
   try {
     // A poll grant already in this dir is the login: sending the human back
     // through a browser flow they completed this morning is repeating work,
@@ -762,17 +769,19 @@ export async function cmdLogin(name: string, opts: { relogin?: boolean } = {}): 
     // perfectly usable and still be the WRONG one (the wrong account answered
     // the browser tab), and before this flag the only way to sign in again was
     // `remove` + `add`, which throws the launch token away with it.
-    if (!opts.relogin && pollGrantUsable(name, dir)) {
+    // `--poll-only` also signs in again — its whole purpose is replacing a dead
+    // or aging poll grant without re-minting the launch token.
+    if (!forcePollLogin && pollGrantUsable(name, dir)) {
       out(
         `${name}: a usable poll grant is already in place — skipping claude auth login ` +
           `(ms accounts login ${name} --relogin signs in again)\n`,
       );
     } else {
-      // A `--relogin` is REPLACING something that works. Read it first, so a
-      // refusal can give it back rather than leave the account with nothing:
-      // on macOS `claude auth login` overwrites the keychain item in place,
-      // and after that this copy is the only one there is.
-      if (opts.relogin) {
+      // Replacing a grant that may still be readable on disk/keychain: read it
+      // first so a refusal can give it back rather than leave the account with
+      // nothing (on macOS `claude auth login` overwrites the keychain item in
+      // place, and after that this copy is the only one there is).
+      if (forcePollLogin) {
         const held = readPollGrant(name);
         if (held.state === "ok") before.held = held.cred;
       }
@@ -820,6 +829,26 @@ export async function cmdLogin(name: string, opts: { relogin?: boolean } = {}): 
   // The organisation is a fact about the grant now on disk: record it before
   // the mint, and never leave a stale verdict standing beside a fresh org.
   update(name, { orgId: profile.orgId, identityVerified: false, identityMethod: undefined, email: profile.email || undefined });
+  if (opts.pollOnly) {
+    const token = existingLaunchToken!;
+    out(`${name}: keeping existing launch token — verifying against ${profile.orgName || profile.orgId}\n`);
+    const { verified, probe, mismatchOrg } = checkLaunchToken(name, token, profile);
+    update(name, { identityVerified: verified, identityMethod: verified ? "both-usable" : undefined });
+    if (!probe.ok) {
+      throw new Error(
+        `the existing launch token for ${name} did not answer the headless check (${probe.detail})` +
+          ` — run: ms accounts login ${name} (without --poll-only) to mint a new one`,
+      );
+    }
+    if (mismatchOrg) {
+      throw new Error(
+        `${name}: the existing launch token belongs to a different organisation (it reports ${mismatchOrg}, but the poll grant reports ${profile.orgId})` +
+          ` — run: ms accounts login ${name} (without --poll-only) to mint a matching one`,
+      );
+    }
+    report(name, profile, verified);
+    return 0;
+  }
   // The browser flow that opens next (`claude setup-token`) is a SEPARATE
   // sign-in from the one that just produced the poll grant, and this tool has
   // no way to check the human used the same account for both — the probe only
@@ -828,7 +857,7 @@ export async function cmdLogin(name: string, opts: { relogin?: boolean } = {}): 
   // What the mint is about to overwrite. A token this run replaces is the only
   // copy of itself, and a sign-in that turns out to be for another account is
   // no reason to take the working one away with it.
-  const heldToken = readLaunchToken(name);
+  const heldToken = existingLaunchToken;
   const token = await mintLaunchToken(name, dir);
   saveLaunchToken(name, token);
   const { verified, probe, mismatchOrg } = checkLaunchToken(name, token, profile);
@@ -1074,23 +1103,25 @@ const TARGET_VERBS = ["login", "verify", "remove", "token"];
 function parseTarget(
   verb: string,
   args: string[],
-): { name: string; provider: Provider | null; deviceAuth: boolean; relogin: boolean } {
+): { name: string; provider: Provider | null; deviceAuth: boolean; relogin: boolean; pollOnly: boolean } {
   let name: string | null = null;
   let provider: Provider | null = null;
   let deviceAuth = false;
   let relogin = false;
+  let pollOnly = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--provider") provider = asProvider(verb, args[++i]);
     else if (a.startsWith("--provider=")) provider = asProvider(verb, a.slice("--provider=".length));
     else if (a === "--device-auth" && verb === "login") deviceAuth = true;
     else if (a === "--relogin" && verb === "login") relogin = true;
+    else if (a === "--poll-only" && verb === "login") pollOnly = true;
     else if (a.startsWith("-")) throw new UsageError(`${verb}: unknown option ${a}`, true);
     else if (name === null) name = a;
     else throw new UsageError(`${verb}: unexpected argument ${a}`, true);
   }
   if (!name) throw new UsageError(`${verb} needs an account name`, true);
-  return { name, provider, deviceAuth, relogin };
+  return { name, provider, deviceAuth, relogin, pollOnly };
 }
 
 /**
@@ -1131,11 +1162,14 @@ export async function accountsVerb(args: string[]): Promise<number> {
       const row = resolveTarget(t.name, t.provider);
       const codex = row.provider === "codex";
       if (t.deviceAuth && !codex) throw new UsageError("login: --device-auth is a codex option", true);
-      // `codex login` has no skip to force past: it always runs the flow, so
-      // the flag would name a behaviour that provider does not have.
+      // `codex login` has no skip to force past and no poll/launch split: it
+      // always runs one flow, so these flags name behaviour only claude has.
       if (t.relogin && codex) throw new UsageError("login: --relogin is a claude option", true);
+      if (t.pollOnly && codex) throw new UsageError("login: --poll-only is a claude option", true);
       if (sub === "login") {
-        return codex ? await loginCodex(row.name, { deviceAuth: t.deviceAuth }) : await cmdLogin(row.name, { relogin: t.relogin });
+        return codex
+          ? await loginCodex(row.name, { deviceAuth: t.deviceAuth })
+          : await cmdLogin(row.name, { relogin: t.relogin, pollOnly: t.pollOnly });
       }
       if (sub === "verify") return codex ? await verifyCodex(row.name) : await cmdVerify(row.name);
       if (sub === "remove") return codex ? removeCodex(row.name) : cmdRemove(row.name);
