@@ -59,6 +59,57 @@ export async function codexHookList(bin, { cwd, env, timeoutMs = 15_000 }) {
   });
 }
 
+// --- Strings a CLI's binary must still carry ------------------------------------
+
+/**
+ * The Claude Code wall phrases `ms status` names a wall by (src/wall.ts
+ * PATTERNS). A needle with `retiredIn` is one the provider REMOVED on purpose:
+ * from that version on its absence is reported, plainly, as expected — ms
+ * keeps recognising the text for panes on older clients — while a client
+ * older than that must still carry it.
+ *
+ * "new messages wait for your usage limit to reset" lived only in the notices
+ * that ended Claude Code's "lower-priority mode" (2.1.337: "Lower-priority
+ * mode is no longer available · it has ended; new messages wait for your
+ * usage limit to reset"). 2.1.339 removed that mode outright — no
+ * "lower-priority" string is left in 2.1.339, 2.1.340 or 2.1.348 — and
+ * nothing replaced the phrase. The canary filed #69–#72 for it.
+ */
+export const CLAUDE_WALL_NEEDLES = [
+  { name: "wall: You've hit your … limit", spellings: ["You've hit your"] },
+  { name: "wall: You've reached your Fable limit", spellings: ["You've reached your Fable limit"] },
+  {
+    name: "wall: new messages wait for your usage limit to reset",
+    spellings: ["new messages wait for your usage limit to reset"],
+    retiredIn: "2.1.339",
+    why: "Claude Code removed lower-priority mode, whose notices were the only place it appeared",
+  },
+  { name: "wall: usage limit reached", spellings: ["Usage limit reached", "usage limit reached"] },
+];
+
+/** `a >= b` for plain MAJOR.MINOR.PATCH; false when either does not parse. */
+function atLeast(a, b) {
+  const parse = (v) => (typeof v === "string" && /^\d+\.\d+\.\d+$/.test(v) ? v.split(".").map(Number) : null);
+  const [x, y] = [parse(a), parse(b)];
+  if (!x || !y) return false;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return true;
+}
+
+/** One result per needle: found in any blob under any spelling, or — for a
+ *  needle retired at or before `version` — absent as expected. An unknown
+ *  version never excuses a missing needle. */
+export function checkStrings(blobs, needles, version) {
+  return needles.map(({ name, spellings, retiredIn, why }) => {
+    const hit = spellings.find((s) => blobs.some((buf) => buf.includes(Buffer.from(s, "utf8"))));
+    if (hit) return { name: `binary contains ${name}`, ok: true, detail: `found "${hit}"` };
+    if (retiredIn && atLeast(version, retiredIn)) {
+      return { name: `binary contains ${name}`, ok: true, detail: `not in this version: retired in ${retiredIn} (${why}); the text is still recognised for older clients` };
+    }
+    return { name: `binary contains ${name}`, ok: false, detail: `none of ${spellings.map((s) => `"${s}"`).join(", ")}` };
+  });
+}
+
 /** Compare all ms-owned entries; binary strings alone cannot establish that
  * Codex still recognizes the TOML or computes the hashes we write. */
 export function checkCodexHooks(inventory, expected, command, configPath) {

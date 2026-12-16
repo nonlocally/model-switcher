@@ -61,6 +61,11 @@ const LEAD = String.raw`^\s*(?:[⎿■]\s*)?`;
  * which is first-party and unquotable. These patterns survive for `ms status`
  * alone, which reads a pane that LOOKS walled and nothing has reported as
  * `unreported`.
+ *
+ * "new messages wait for your usage limit to reset" is kept for panes on
+ * Claude Code 2.1.337 and older: 2.1.339 removed lower-priority mode, whose
+ * notices were the only place the phrase appeared, and nothing replaced it
+ * (the canary counts it as retired: scripts/canary-contracts.mjs).
  */
 const PATTERNS: [WallKind, RegExp][] = [
   ["fable", new RegExp(LEAD + String.raw`(?:you'?ve reached your fable limit|fable limit reached)`, "i")],

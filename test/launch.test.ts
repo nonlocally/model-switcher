@@ -77,7 +77,10 @@ case "$1" in
   display-message) case "$*" in *socket_path*) echo "${DEFAULT_SOCKET}" ;; *) echo "${IDENTITY}" ;; esac ;;
   list-clients) echo 0 ;;
   new-session|new-window) echo "%42" ;;
-  list-panes) [ -z "\${MS_TMUX_PANES:-}" ] || printf '%s\\n' \${MS_TMUX_PANES} ;;
+  list-panes) case "$*" in
+    *pane_pid*) [ -z "\${MS_TMUX_PANE_TABLE:-}" ] || cat "$MS_TMUX_PANE_TABLE" ;;
+    *) [ -z "\${MS_TMUX_PANES:-}" ] || printf '%s\\n' \${MS_TMUX_PANES} ;;
+  esac ;;
   has-session) exit "\${MS_TMUX_HAS_SESSION:-1}" ;;
   respawn-pane)
     mkdir -p "$MS_TMUX_SNAPSHOT"
@@ -1360,6 +1363,28 @@ test("ms codex -- resume <id> refuses a conversation that stays open elsewhere, 
   assert.match(r.stderr, new RegExp(`${CONVERSATION} is still open in another codex process`));
   assert.match(r.stderr, /close it there/);
   assert.ok(!existsSync(w.log) || !readFileSync(w.log, "utf8").includes("respawn-pane"), "nothing was launched");
+});
+
+test("ms codex -- resume <id> held by a process in a tmux pane names the pane at once and does not wait", async (t) => {
+  const w = await codexWorld([{ name: "home", weekly: 10 }]);
+  const { base, holder } = await heldConversation(60);
+  t.after(() => holder.kill("SIGKILL"));
+  // The holder is a child of this test process: a pane whose process is this
+  // one is the pane the conversation is open in (matched through an ancestor).
+  const table = path.join(base, "panes.txt");
+  writeFileSync(table, `1 main:0 %1\n${process.pid} work:3 %7\n`);
+  const started = Date.now();
+  const r = run(["codex", "--", "resume", CONVERSATION], w.env({ MS_CODEX_BASE_DIR: base, MS_CODEX_RELEASE_MS: "60000", MS_POLL_MS: "50", MS_TMUX_PANE_TABLE: table }));
+  assert.equal(r.code, 1, r.stderr);
+  assert.ok(Date.now() - started < 20_000, "no 60 s wait for a pane the human has open");
+  assert.doesNotMatch(r.stderr, /waiting up to/);
+  assert.match(r.stderr, new RegExp(`${CONVERSATION} is open in tmux pane %7 \\(work:3\\)`));
+  assert.ok(
+    r.stderr.includes(`tmux new-session -t work -s ms-view-${CONVERSATION.slice(0, 8)} \\; set-option destroy-unattached on \\; select-window -t :3`),
+    r.stderr,
+  );
+  assert.match(r.stderr, /nothing was launched/);
+  assert.ok(!readFileSync(w.log, "utf8").includes("respawn-pane"), "nothing was launched");
 });
 
 test("codexResumeId reads the conversation a codex command line resumes, flags between or not", async () => {

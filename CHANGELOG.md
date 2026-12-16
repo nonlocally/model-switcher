@@ -1,6 +1,39 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.4.7)
+
+### Current Claude Code and Codex
+
+- Tested up to Claude Code 2.1.348 and Codex 0.177.4 (was 2.1.303 and
+  0.163.0), so `ms` no longer warns that it is untested on the clients the
+  fleet runs.
+- The nightly canary failed on every Claude Code from 2.1.341 to 2.1.348
+  (#69–#72) because "new messages wait for your usage limit to reset" was no
+  longer in the binary. Claude Code 2.1.339 removed lower-priority mode, and
+  that mode's end-of-mode notices were the only place the phrase appeared.
+  Nothing replaced it. The canary now treats the phrase as retired from
+  2.1.339 and says so in its report. It still requires the phrase from older
+  clients, and `ms status` still recognises it on panes that run them. The
+  other wall phrases ("You've hit your … limit", "You've reached your Fable
+  limit", "Usage limit reached") are all still present in 2.1.348.
+- Checked against Codex 0.177.4 without starting a session. `codex --help`
+  and `codex resume --help` accept every argument list `ms` generates. Rollout
+  files are still `sessions/YYYY/MM/DD/rollout-<ts>-<id>.jsonl`, and `ms`'s
+  parsers read all 69 rollouts written that day. The `thread-writer-locks`
+  layout, the "already has an active writer" error and the "open in another
+  app" card are unchanged.
+
+### `ms codex -- resume <id>` points at the pane that has the conversation open
+
+- If a Codex TUI in a tmux pane holds the conversation, `ms` now names that
+  pane straight away. It used to wait 75 s and then give up, because the TUI
+  never lets go on its own. The pane is found by matching the process holding
+  the conversation's writer lock, or one of its ancestors, against each
+  pane's process. `ms` also prints a command that opens a view of that window
+  without moving any other client:
+  `tmux new-session -t <session> -s ms-view-<id> \; set-option destroy-unattached on \; select-window -t :<window>`.
+  Nothing is launched. When no pane holds the conversation (a background
+  server or the Codex app has it), `ms` waits as before.
 
 ## 0.4.6 — 2026-12-04
 

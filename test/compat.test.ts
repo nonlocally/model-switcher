@@ -13,6 +13,7 @@ import {
   probeCachePath,
   standing,
   upgradeHint,
+  VERIFIED_ON,
   type Cli,
   type Compat,
 } from "../src/compat.ts";
@@ -47,6 +48,15 @@ test("standing: tested at or below the tested version, newer above it, incompati
   assert.equal(standing("codex", "0.160.1", TABLE), "newer");
   assert.equal(standing("codex", "0.149.9", TABLE), "incompatible");
   assert.equal(standing("claude", "0.0.1", TABLE), "tested"); // no floor recorded
+});
+
+test("the shipped table is verified up to Claude Code 2.1.348 and Codex 0.177.4", () => {
+  // Claude Code 2.1.348: every canary check (with the lower-priority wall
+  // phrase retired in 2.1.339) — issues #69–#72. Codex 0.177.4: the canary
+  // runs of 2026-12-13..15 plus the resume/rollout/writer-lock checks.
+  assert.equal(COMPAT.claude.testedUpTo, "2.1.348");
+  assert.equal(COMPAT.codex.testedUpTo, "0.177.4");
+  assert.equal(VERIFIED_ON, "2026-12-16");
 });
 
 test("the shipped table names a version for both CLIs, and no floor without evidence", () => {

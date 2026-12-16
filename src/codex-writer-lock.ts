@@ -55,6 +55,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readlinkSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { shellWord, tmuxCommandFor } from "./tmux.ts";
 
 /** Codex's lock directory inside a CODEX_HOME. */
 export const WRITER_LOCK_DIR = "thread-writer-locks";
@@ -197,6 +198,133 @@ export function lockCardMeansReadOnly(screen: string, pid: number | null | undef
   if (!showsLockCard(screen)) return false;
   if (!pid || !threadId) return true;
   return holdsWriterLock(pid, threadId) !== true;
+}
+
+// --- Which tmux pane holds it ----------------------------------------------------
+//
+// Waiting is right for a background server that will unload the conversation
+// on its own; it is wrong for a TUI the human has open in another pane, which
+// holds the lock until someone closes it — so a resume then sat out the whole
+// release budget and read as "ms is broken". When the lock's holder is a
+// process in a tmux pane (the pane's own process or a descendant of it), the
+// launch says which pane, at once, and how to look at it.
+
+/** A pane as `list-panes -a -F PANE_FORMAT` prints it. */
+export type Pane = { pid: number; session: string; window: string; paneId: string };
+export const PANE_FORMAT = "#{pane_pid} #{session_name}:#{window_index} #{pane_id}";
+
+/** `PANE_FORMAT` lines; a session name may hold spaces (and the window index
+ *  is the last `:<digits>` before the pane id). Other lines are skipped. */
+export function parsePanes(text: string): Pane[] {
+  const out: Pane[] = [];
+  for (const line of text.split("\n")) {
+    const m = line.match(/^(\d+) (.+):(\d+) (%\d+)$/);
+    if (m) out.push({ pid: Number(m[1]), session: m[2]!, window: m[3]!, paneId: m[4]! });
+  }
+  return out;
+}
+
+/** `ps -A -o pid=,ppid=` as pid → parent pid. */
+export function parseParents(text: string): Map<number, number> {
+  const out = new Map<number, number>();
+  for (const line of text.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)$/);
+    if (m) out.set(Number(m[1]), Number(m[2]));
+  }
+  return out;
+}
+
+/** The pane whose process is a holder, or the nearest ancestor of one. pid 1
+ *  is never a pane's: every daemon descends from it. */
+export function paneHolding(holders: number[], parents: Map<number, number>, panes: Pane[]): Pane | null {
+  const byPid = new Map(panes.map((p) => [p.pid, p]));
+  for (const holder of holders) {
+    const seen = new Set<number>();
+    for (let pid: number | undefined = holder; pid !== undefined && pid > 1 && !seen.has(pid); pid = parents.get(pid)) {
+      seen.add(pid);
+      const pane = byPid.get(pid);
+      if (pane) return pane;
+    }
+  }
+  return null;
+}
+
+/**
+ * A command that opens a NEW session grouped with the pane's, on its window,
+ * destroyed when its client detaches. `select-window -t :<window>` targets the
+ * new session's own window; `-t <session>:<window>` would switch every client
+ * attached to the original session.
+ */
+export function viewCommand(pane: Pane, viewName: string, socket: string | null): string {
+  return tmuxCommandFor(
+    socket,
+    `new-session -t ${shellWord(pane.session)} -s ${shellWord(viewName)} \\; set-option destroy-unattached on \\; select-window -t :${pane.window}`,
+  );
+}
+
+/** Processes that have `threadId`'s lock file open in any of `dirs`: a Codex
+ *  writer keeps it open while it holds the lock, and one that could not take
+ *  the lock closes it at once (see `holdsWriterLock`). `lsof -t`, or a /proc
+ *  scan where there is no lsof. Empty when nothing can be found. */
+export function writerLockHolders(dirs: string[], threadId: string): number[] {
+  if (!threadId || threadId.includes("/") || threadId.includes("\0") || threadId.startsWith(".")) return [];
+  const pids = new Set<number>();
+  for (const dir of dirs) {
+    const file = path.join(dir, `${threadId}.lock`);
+    const r = spawnSync("lsof", ["-t", "--", file], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"] });
+    const found = r.error ? procHolders(file) : (r.stdout ?? "").split("\n").map((l) => Number(l.trim()));
+    for (const pid of found) if (Number.isInteger(pid) && pid > 0) pids.add(pid);
+  }
+  return [...pids];
+}
+
+function procHolders(file: string): number[] {
+  let procs: string[];
+  try {
+    procs = readdirSync("/proc").filter((p) => /^\d+$/.test(p));
+  } catch {
+    return [];
+  }
+  return procs.filter((p) => {
+    try {
+      return readdirSync(`/proc/${p}/fd`).some((fd) => {
+        try {
+          return readlinkSync(`/proc/${p}/fd/${fd}`) === file;
+        } catch {
+          return false;
+        }
+      });
+    } catch {
+      return false;
+    }
+  }).map(Number);
+}
+
+/** Where to look, injectable so the lookup is testable without a real tmux. */
+export type HolderLookup = {
+  holders: () => number[];
+  parents: () => Map<number, number>;
+  /** Each tmux server's `PANE_FORMAT` listing, in the order to search them. */
+  servers: () => { socket: string | null; panes: string }[];
+};
+
+/** The pane holding the conversation, and the server it is on — or null, and
+ *  then the caller waits as before. */
+export function holdingPane(lookup: HolderLookup): { pane: Pane; socket: string | null } | null {
+  const holders = lookup.holders();
+  if (!holders.length) return null;
+  const parents = lookup.parents();
+  for (const server of lookup.servers()) {
+    const pane = paneHolding(holders, parents, parsePanes(server.panes));
+    if (pane) return { pane, socket: server.socket };
+  }
+  return null;
+}
+
+/** The live process table. */
+export function processParents(): Map<number, number> {
+  const r = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 10_000, maxBuffer: 16 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  return parseParents(r.stdout ?? "");
 }
 
 /** Our bounded wait for a held writer, not the provider's retention limit.
