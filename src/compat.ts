@@ -42,11 +42,16 @@ export type Compat = {
 };
 
 export const COMPAT: Readonly<Record<Cli, Compat>> = {
-  codex: { name: "Codex", testedUpTo: "0.163.0", incompatibleBelow: null },
-  claude: { name: "Claude Code", testedUpTo: "2.1.303", incompatibleBelow: null },
+  // 0.177.4: every canary check (CI, 2026-12-13..15), plus `codex --help` /
+  // `codex resume --help` against ms's own argv, the rollout file names it
+  // parses, and the writer-lock files and lock-card text it keys on.
+  codex: { name: "Codex", testedUpTo: "0.177.4", incompatibleBelow: null },
+  // 2.1.348: every canary check, once the lower-priority wall phrase that
+  // 2.1.339 removed counts as retired (scripts/canary-contracts.mjs).
+  claude: { name: "Claude Code", testedUpTo: "2.1.348", incompatibleBelow: null },
 };
 /** The day `COMPAT`'s `testedUpTo` versions were last verified. */
-export const VERIFIED_ON = "2026-10-19";
+export const VERIFIED_ON = "2026-12-16";
 
 /** Where a human reports a version that misbehaves. */
 export const ISSUES_URL = "https://github.com/nonlocally/model-switcher/issues";

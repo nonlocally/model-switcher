@@ -50,7 +50,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { markdown } from "./canary-issues.mjs";
-import { checkCodexHooks, codexHookList } from "./canary-contracts.mjs";
+import { CLAUDE_WALL_NEEDLES, checkCodexHooks, checkStrings, codexHookList } from "./canary-contracts.mjs";
 
 // --- A scratch world, before any `ms` module reads its environment ----------
 
@@ -139,7 +139,9 @@ function nativeBinaries(bin) {
   return found;
 }
 
-/** Each needle: a name, and the spellings any one of which counts. */
+/** Each needle: a name and the spellings any one of which counts, as a
+ *  `[name, spellings]` pair or a `{ name, spellings, retiredIn, why }` object
+ *  (scripts/canary-contracts.mjs `checkStrings`). */
 function stringChecks(report, bins, needles) {
   if (!bins.length) {
     report.results.push({ name: "native binary found", ok: false, detail: "no executable of 5 MB or more beside the launcher" });
@@ -147,10 +149,8 @@ function stringChecks(report, bins, needles) {
   }
   report.notes.push(`searched ${bins.map((b) => `${b} (${Math.round(statSync(b).size / 1e6)} MB)`).join(", ")}`);
   const blobs = bins.map((b) => readFileSync(b));
-  for (const [name, spellings] of needles) {
-    const hit = spellings.find((s) => blobs.some((buf) => buf.includes(Buffer.from(s, "utf8"))));
-    report.results.push({ name: `binary contains ${name}`, ok: !!hit, detail: hit ? `found "${hit}"` : `none of ${spellings.map((s) => `"${s}"`).join(", ")}` });
-  }
+  const objects = needles.map((n) => (Array.isArray(n) ? { name: n[0], spellings: n[1] } : n));
+  report.results.push(...checkStrings(blobs, objects, report.version));
 }
 
 function versionCheck(tool, bin) {
@@ -236,10 +236,7 @@ function claudeCanary() {
     ["hook field session_id", ["session_id"]],
     ["hook field transcript_path", ["transcript_path"]],
     ["transcript effort metadata", ["perTurnEffort"]],
-    ["wall: You've hit your … limit", ["You've hit your"]],
-    ["wall: You've reached your Fable limit", ["You've reached your Fable limit"]],
-    ["wall: new messages wait for your usage limit to reset", ["new messages wait for your usage limit to reset"]],
-    ["wall: usage limit reached", ["Usage limit reached", "usage limit reached"]],
+    ...CLAUDE_WALL_NEEDLES,
     ["CLAUDE_CONFIG_DIR", ["CLAUDE_CONFIG_DIR"]],
     [".credentials.json", [".credentials.json"]],
     ["--session-id", ["--session-id", "session-id"]],

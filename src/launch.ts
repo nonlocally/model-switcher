@@ -43,11 +43,21 @@ import { classifyCodexInvocation, codexExecutionCommand, codexLaunchCommand } fr
 import { cliVersion } from "./compat.ts";
 import { resolveOnPath } from "./exec.ts";
 import { captureLaunchEnvironment } from "./launch-env.ts";
-import { RELEASE_BUDGET_MS, probeConversation, waitForWriterRelease, writerLockDirs } from "./codex-writer-lock.ts";
+import {
+  PANE_FORMAT,
+  RELEASE_BUDGET_MS,
+  holdingPane,
+  probeConversation,
+  processParents,
+  viewCommand,
+  waitForWriterRelease,
+  writerLockDirs,
+  writerLockHolders,
+} from "./codex-writer-lock.ts";
 import { ensureCodexReady } from "./hooks/codex-install.ts";
 import { chooseAccount } from "./mesh.ts";
 import { CONTINUATION, logLine } from "./recover.ts";
-import { currentPane, outsideServer, sessionWindowTarget, shellWord, tmuxCommandFor, tmuxFor, tmuxFromEnv } from "./tmux.ts";
+import { Tmux, currentPane, outsideServer, sessionWindowTarget, shellWord, tmuxCommandFor, tmuxFor, tmuxFromEnv } from "./tmux.ts";
 
 /** Exit codes, fixed by spec §7 so a caller can branch on them. */
 const EXIT_OK = 0;
@@ -73,6 +83,16 @@ export const LAST_PICK_MAX_AGE_MS = 600_000;
 const SNAPSHOT_MAX_AGE_MS = 20_000;
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+/** The tmux servers a conversation may be open on, in the order to search
+ *  them: the default one first (its view command needs no `-S`), then the
+ *  one this shell is in, then an `MS_TMUX_SOCKET` override. */
+function tmuxServers(env: NodeJS.ProcessEnv = process.env): Tmux[] {
+  const out = [Tmux.defaultServer()];
+  if (env.TMUX) out.push(tmuxFromEnv());
+  if (env.MS_TMUX_SOCKET) out.push(new Tmux(env.MS_TMUX_SOCKET));
+  return out;
+}
 
 /** Every refusal is prefixed with the verb the human typed — which is the
  *  provider's own name, for both of them. */
@@ -675,6 +695,24 @@ export async function launchWith(provider: Provider, argv: string[], extras: Lau
   if (resumes) {
     const dirs = writerLockDirs([p.codexHome(account), codexBaseDir()]);
     if (probeConversation(dirs, resumes) === "held") {
+      // Open in a tmux pane: that TUI keeps it until someone closes it, so
+      // waiting out the budget only hides where it is. Say so at once.
+      const held = holdingPane({
+        holders: () => writerLockHolders(dirs, resumes),
+        parents: processParents,
+        servers: () => tmuxServers().map((t) => {
+          const r = t.run(["list-panes", "-a", "-F", PANE_FORMAT]);
+          return { socket: t.socket, panes: r.code === 0 ? r.stdout : "" };
+        }),
+      });
+      if (held) {
+        const { pane, socket } = held;
+        say(`${resumes} is open in tmux pane ${pane.paneId} (${pane.session}:${pane.window}), and codex lets only one process write it`, [
+          `to look at it from another terminal without moving anyone else's view: ${viewCommand(pane, `ms-view-${resumes.slice(0, 8)}`, socket)}`,
+          "close it there, or carry on in that pane — nothing was launched",
+        ]);
+        return EXIT_ACCOUNT;
+      }
       const budget = Number(process.env.MS_CODEX_RELEASE_MS) || RELEASE_BUDGET_MS;
       process.stderr.write(
         `ms codex: ${resumes} is still open in another codex process; waiting up to ${Math.round(budget / 1000)}s for it to be let go (a background server may retain it beyond this wait)\n`,
