@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   isDarkWakeState,
   isUnattendedDarkWake,
+  parseDarkWakeMode,
   parseRootDomainPowerState,
   powerGuardEnabled,
   withRefreshPowerGuard,
@@ -114,8 +115,69 @@ test("isUnattendedDarkWake defers only for unattended non-TTY macOS DarkWake", (
   assert.equal(isUnattendedDarkWake({ ...base, readRootDomain: () => FULL_WAKE_LAPTOP }), false);
 });
 
+test("parseDarkWakeMode parses sysctl vm.darkwake_mode output", () => {
+  assert.equal(parseDarkWakeMode("0\n"), false);
+  assert.equal(parseDarkWakeMode("1\n"), true);
+  assert.equal(parseDarkWakeMode("  2  "), true);
+  assert.equal(parseDarkWakeMode(""), null);
+  assert.equal(parseDarkWakeMode("sysctl: unknown oid"), null);
+});
+
+test("isUnattendedDarkWake checks vm.darkwake_mode first and falls back to IOPMrootDomain", () => {
+  const base = {
+    platform: "darwin" as const,
+    env: {},
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+  };
+
+  // vm.darkwake_mode = 1 catches DarkWake even when IOPMrootDomain looks awake
+  // (e.g. SleepDisabled=1 / stale IOPMUserTriggeredFullWake on Apple Silicon),
+  // and short-circuits before calling ioreg.
+  let ioregCalls = 0;
+  assert.equal(
+    isUnattendedDarkWake({
+      ...base,
+      readDarkWakeMode: () => "1\n",
+      readRootDomain: () => {
+        ioregCalls++;
+        return FULL_WAKE_LAPTOP;
+      },
+    }),
+    true,
+  );
+  assert.equal(ioregCalls, 0);
+
+  // Interactive and SSH sessions still bypass vm.darkwake_mode.
+  assert.equal(isUnattendedDarkWake({ ...base, stdinIsTTY: true, readDarkWakeMode: () => "1\n" }), false);
+  assert.equal(
+    isUnattendedDarkWake({ ...base, env: { SSH_CONNECTION: "1 2 3 4" }, readDarkWakeMode: () => "1\n" }),
+    false,
+  );
+
+  // When vm.darkwake_mode is 0 or unavailable, fall back to IOPMrootDomain.
+  assert.equal(
+    isUnattendedDarkWake({ ...base, readDarkWakeMode: () => "0\n", readRootDomain: () => FULL_WAKE_LAPTOP }),
+    false,
+  );
+  assert.equal(
+    isUnattendedDarkWake({ ...base, readDarkWakeMode: () => "0\n", readRootDomain: () => DARK_WAKE_CLOSED_LID }),
+    true,
+  );
+  assert.equal(
+    isUnattendedDarkWake({ ...base, readDarkWakeMode: () => null, readRootDomain: () => DARK_WAKE_OPEN_LID }),
+    true,
+  );
+  assert.equal(isUnattendedDarkWake({ ...base, readDarkWakeMode: () => "0\n" }), false);
+  assert.equal(isUnattendedDarkWake({ ...base, readDarkWakeMode: () => null }), false);
+});
+
 test("powerGuardEnabled is off under NODE_TEST_CONTEXT unless test hooks are supplied", () => {
   assert.equal(powerGuardEnabled({ platform: "darwin", env: { NODE_TEST_CONTEXT: "child-v8" } }), false);
+  assert.equal(
+    powerGuardEnabled({ platform: "darwin", env: { NODE_TEST_CONTEXT: "child-v8" }, readDarkWakeMode: () => "0\n" }),
+    true,
+  );
   assert.equal(
     powerGuardEnabled({ platform: "darwin", env: { NODE_TEST_CONTEXT: "child-v8" }, readRootDomain: () => FULL_WAKE_LAPTOP }),
     true,
