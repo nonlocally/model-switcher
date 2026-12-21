@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 0.4.7 — 2026-12-22
+
+### Detect macOS DarkWake via `vm.darkwake_mode`
+
+- Check `/usr/sbin/sysctl -n vm.darkwake_mode` before falling back to
+  `IOPMrootDomain` in the macOS refresh power guard (`src/power.ts`). On
+  Apple Silicon Macs with `SleepDisabled=1` (or stale
+  `IOPMUserTriggeredFullWake` state), `IOPMrootDomain`'s clamshell and
+  graphics-capability checks alone returned false during 5 s DarkWakes
+  (observed live on 2026-12-16 and 2026-12-21), allowing background
+  refreshes to spend rotating OAuth refresh tokens right before `powerd`
+  returned to Maintenance Sleep. `powerd` sets `vm.darkwake_mode` to `1`
+  as soon as a DarkWake begins and keeps it `0` on FullWake, so checking
+  it first catches those wakes while still keeping interactive and SSH
+  runs exempt.
+
 ## 0.4.6 — 2026-12-04
 
 ### Sleep no longer kills Claude poll grants
